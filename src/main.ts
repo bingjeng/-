@@ -2,15 +2,26 @@ import './style.css';
 import * as host from './host.ts';
 import {
   autoFill,
+  autoFillIssue,
   defaultConfig,
+  suggestClosedValues,
   suggestDoneValues,
   validateConfig,
+  validateIssueFields,
   type Config,
   type Field,
   type TableMeta,
 } from './model.ts';
 import { pivot, type PivotResult } from './pivot.ts';
-import { buildCSV, escapeHTML, renderCockpit, renderConfigForm } from './render.ts';
+import { buildCompanyLookup, pivotIssues, type IssuePivotResult } from './issue.ts';
+import {
+  buildCSV,
+  escapeHTML,
+  renderCockpit,
+  renderConfigForm,
+  type IssueView,
+  type Metric,
+} from './render.ts';
 import type { DemoData } from './demo.ts';
 
 type Phase = 'boot' | 'form' | 'cockpit' | 'fatal';
@@ -33,6 +44,11 @@ interface State {
   viewing: boolean;
   demo: boolean;
   demoData: DemoData | null;
+  metric: Metric;
+  issueFields: Field[];
+  issueResult: IssuePivotResult | null;
+  issueTableName: string;
+  issueError: string;
 }
 
 const state: State = {
@@ -53,6 +69,11 @@ const state: State = {
   viewing: false,
   demo: false,
   demoData: null,
+  metric: 'completion',
+  issueFields: [],
+  issueResult: null,
+  issueTableName: '',
+  issueError: '',
 };
 
 const app = document.querySelector<HTMLDivElement>('#app');
@@ -78,7 +99,16 @@ function render(): void {
         `<div class="actions"><button type="button" data-action="retry">重试</button></div></div>`;
       return;
     case 'form':
-      app.innerHTML = renderConfigForm(state.config, state.tables, state.fields, state.errors, state.message, state.busy);
+      app.innerHTML = renderConfigForm(
+        state.config,
+        state.tables,
+        state.fields,
+        state.errors,
+        state.message,
+        state.busy,
+        state.issueFields,
+        state.issueTableName,
+      );
       return;
     case 'cockpit':
       if (!state.result) {
@@ -93,11 +123,19 @@ function render(): void {
         state.fields,
         state.tableName,
         !state.viewing,
+        state.metric,
+        issueView(),
+        state.issueError,
       );
       return;
     default:
       return;
   }
+}
+
+function issueView(): IssueView | null {
+  if (!state.issueResult) return null;
+  return { tableName: state.issueTableName, result: state.issueResult };
 }
 
 async function refreshFields(): Promise<void> {
@@ -107,6 +145,16 @@ async function refreshFields(): Promise<void> {
   }
   state.fields = await host.readFieldList(state.config.tableId);
   state.config = autoFill(state.config, state.fields);
+}
+
+async function refreshIssueFields(): Promise<void> {
+  if (!state.config.issue.tableId) {
+    state.issueFields = [];
+    return;
+  }
+  state.issueFields = await host.readFieldList(state.config.issue.tableId);
+  state.config.issue = autoFillIssue(state.config.issue, state.issueFields);
+  state.issueTableName = state.tables.find(table => table.id === state.config.issue.tableId)?.name ?? '';
 }
 
 async function load(): Promise<void> {
@@ -151,7 +199,51 @@ async function load(): Promise<void> {
       render();
       return;
     }
-    state.result = pivot(records, state.config);
+    const mainResult = pivot(records, state.config);
+    state.result = mainResult;
+    state.issueResult = null;
+    state.issueError = '';
+    render();
+
+    if (state.config.issue.enabled) {
+      const issueConfig = state.config.issue;
+      if (!issueConfig.tableId) {
+        state.issueError = '请选择问题汇总表';
+      } else {
+        try {
+          if (!state.issueFields.length) await refreshIssueFields();
+          const issueErrors = validateIssueFields(state.config.issue, state.issueFields);
+          if (issueErrors.length) {
+            state.issueError = issueErrors[0]!;
+          } else {
+            state.progress = '正在读取问题表…';
+            const { records: issueRecords } = await host.readTable(
+              state.config.issue.tableId,
+              current.signal,
+              count => {
+                state.progress = `已读取 ${count} 条问题…`;
+              },
+            );
+            const lookup = buildCompanyLookup(
+              records,
+              state.config.issue.productKeyFieldId,
+              state.config.companyFieldId,
+            );
+            state.issueResult = pivotIssues(
+              issueRecords,
+              state.config.issue,
+              mainResult.companies.map(company => company.company),
+              lookup,
+            );
+            state.issueTableName =
+              state.tables.find(table => table.id === state.config.issue.tableId)?.name ?? '问题表';
+          }
+        } catch (error) {
+          if (current.signal.aborted) return;
+          state.issueError = message(error);
+        }
+      }
+    }
     render();
     await host.rendered();
   } catch (error) {
@@ -169,6 +261,14 @@ async function saveForm(): Promise<void> {
     return;
   }
   const errors = validateConfig(state.config, state.fields);
+  if (state.config.issue.enabled && state.config.issue.tableId && !state.issueFields.length) {
+    try {
+      await refreshIssueFields();
+    } catch (error) {
+      errors.push(message(error));
+    }
+  }
+  errors.push(...validateIssueFields(state.config.issue, state.issueFields));
   state.errors = errors;
   if (errors.length) {
     render();
@@ -187,6 +287,11 @@ async function saveForm(): Promise<void> {
     await host.watchTable(state.config.tableId, () => {
       void load();
     });
+    if (state.config.issue.enabled && state.config.issue.tableId) {
+      await host.watchTable(state.config.issue.tableId, () => {
+        void load();
+      });
+    }
     await load();
   } catch (error) {
     state.busy = false;
@@ -200,7 +305,14 @@ async function openForm(): Promise<void> {
   state.phase = 'form';
   state.errors = [];
   state.message = '';
-  if (!state.fields.length) await refreshFields();
+  try {
+    if (!state.fields.length) await refreshFields();
+    if (state.config.issue.enabled && state.config.issue.tableId && !state.issueFields.length) {
+      await refreshIssueFields();
+    }
+  } catch (error) {
+    state.message = message(error);
+  }
   render();
 }
 
@@ -218,7 +330,7 @@ function cancel(): void {
 
 function exportCSV(): void {
   if (!state.result) return;
-  const csv = buildCSV(state.config, state.result);
+  const csv = buildCSV(state.config, state.result, state.metric, issueView());
   const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
@@ -247,6 +359,14 @@ async function boot(): Promise<void> {
     state.saved = true;
     document.title = demo.config.title;
     state.result = pivot(demo.records, demo.config);
+    state.issueFields = demo.issue.fields;
+    state.issueTableName = demo.issue.tableName;
+    state.issueResult = pivotIssues(
+      demo.issue.records,
+      demo.issue.config,
+      state.result.companies.map(company => company.company),
+      new Map(),
+    );
     state.phase = 'cockpit';
     render();
     return;
@@ -277,6 +397,11 @@ async function boot(): Promise<void> {
     await host.watchTable(state.config.tableId, () => {
       void load();
     });
+    if (state.config.issue.enabled && state.config.issue.tableId) {
+      await host.watchTable(state.config.issue.tableId, () => {
+        void load();
+      });
+    }
     host.subscribe(
       () => {
         void load();
@@ -313,6 +438,13 @@ function onClick(event: Event): void {
     case 'edit':
       void openForm();
       break;
+    case 'metric': {
+      const metric = element.dataset.metric;
+      if (metric === 'closure' && !state.issueResult) return;
+      state.metric = metric === 'closure' ? 'closure' : 'completion';
+      render();
+      break;
+    }
     case 'retry':
       void boot();
       break;
@@ -330,7 +462,12 @@ async function onChange(event: Event): Promise<void> {
   switch (role) {
     case 'table': {
       if (state.config.tableId === value) return;
-      state.config = { ...state.config, tableId: value, companyFieldId: '' };
+      state.config = {
+        ...state.config,
+        tableId: value,
+        companyFieldId: '',
+        issue: { ...state.config.issue, productKeyFieldId: '' },
+      };
       state.config.stages = state.config.stages.map(stage => ({ ...stage, statusFieldId: '' }));
       state.message = '正在读取字段…';
       render();
@@ -341,6 +478,72 @@ async function onChange(event: Event): Promise<void> {
     }
     case 'company':
       state.config.companyFieldId = value;
+      break;
+    case 'issue-enabled': {
+      state.config.issue.enabled = target.checked;
+      if (target.checked) {
+        if (!state.config.issue.tableId) {
+          const preferred = state.tables.find(table => /问题/.test(table.name));
+          if (preferred) state.config.issue.tableId = preferred.id;
+        }
+        if (state.config.issue.tableId) {
+          state.message = '正在读取问题表字段…';
+          render();
+          try {
+            await refreshIssueFields();
+          } catch (error) {
+            state.errors = [message(error)];
+          }
+          state.message = '';
+        }
+      } else {
+        state.issueResult = null;
+        state.issueError = '';
+        if (state.metric === 'closure') state.metric = 'completion';
+      }
+      break;
+    }
+    case 'issue-table': {
+      if (state.config.issue.tableId === value) return;
+      state.config.issue = {
+        ...state.config.issue,
+        tableId: value,
+        stageFieldId: '',
+        companyFieldId: '',
+        closedFieldId: '',
+        keyFieldId: '',
+      };
+      state.issueFields = [];
+      state.issueTableName = state.tables.find(table => table.id === value)?.name ?? '';
+      if (value) {
+        state.message = '正在读取问题表字段…';
+        render();
+        try {
+          await refreshIssueFields();
+        } catch (error) {
+          state.errors = [message(error)];
+        }
+        state.message = '';
+      }
+      break;
+    }
+    case 'issue-stage':
+      state.config.issue.stageFieldId = value;
+      break;
+    case 'issue-company':
+      state.config.issue.companyFieldId = value;
+      break;
+    case 'issue-closed':
+      state.config.issue.closedFieldId = value;
+      state.config.issue.closedValues = suggestClosedValues(
+        state.issueFields.find(field => field.id === value),
+      );
+      break;
+    case 'issue-key':
+      state.config.issue.keyFieldId = value;
+      break;
+    case 'product-key':
+      state.config.issue.productKeyFieldId = value;
       break;
     case 'stage-field': {
       const index = Number(target.dataset.index);
@@ -403,6 +606,13 @@ function onInput(event: Event): void {
     case 'threshold': {
       const parsed = Number(value);
       if (Number.isFinite(parsed)) state.config.lowRateThreshold = Math.min(100, Math.max(0, Math.round(parsed)));
+      break;
+    }
+    case 'issue-closed-values': {
+      state.config.issue.closedValues = value
+        .split(/[,，;；]/)
+        .map(item => item.trim())
+        .filter(Boolean);
       break;
     }
     default:

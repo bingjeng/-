@@ -4,6 +4,7 @@
   "private": true,
   "description": "飞书多维表格仪表盘插件：内销新品四阶段完成率驾驶舱",
   "type": "module",
+  "output": "dist",
   "engines": {
     "node": ">=22.6"
   },

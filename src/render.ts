@@ -1,5 +1,13 @@
 import { BASIS_TEXT, type Config, type Field } from './model.ts';
 import { formatRate, type CellStat, type PivotResult, type StageStat } from './pivot.ts';
+import type { IssueCell, IssuePivotResult, IssueStageStat } from './issue.ts';
+
+export type Metric = 'completion' | 'closure';
+
+export interface IssueView {
+  tableName: string;
+  result: IssuePivotResult;
+}
 
 export function escapeHTML(value: string): string {
   return value.replace(/[&<>"']/g, ch => {
@@ -26,13 +34,13 @@ function percent(rate: number | null): number {
   return rate === null ? 0 : Math.max(0, Math.min(100, rate * 100));
 }
 
-function bar(cell: CellStat, config: Config, label: string): string {
+function bar(cell: CellStat | IssueCell, config: Config, label: string, noun = '完成率'): string {
   const width = percent(cell.rate).toFixed(2);
   const low = config.lowRateEnabled && cell.rate !== null && cell.rate * 100 < config.lowRateThreshold;
   const text = formatRate(cell.rate, config.decimals);
   return (
     `<div class="rate">` +
-    `<span class="track${low ? ' is-low' : ''}" role="img" aria-label="${escapeHTML(label)}完成率 ${text}">` +
+    `<span class="track${low ? ' is-low' : ''}" role="img" aria-label="${escapeHTML(label)}${noun} ${text}">` +
     `<i style="width:${width}%"></i></span>` +
     `<span class="pct${low ? ' is-low' : ''}">${text}</span>` +
     `</div>`
@@ -117,19 +125,133 @@ function kpi(stat: StageStat, config: Config): string {
   );
 }
 
+function issueKpi(stat: IssueStageStat, config: Config): string {
+  const low = config.lowRateEnabled && stat.rate !== null && stat.rate * 100 < config.lowRateThreshold;
+  return (
+    `<div class="kpi${low ? ' is-low' : ''}">` +
+    `<span class="kpi-name">${escapeHTML(stat.name)}</span>` +
+    `<strong class="kpi-rate">${formatRate(stat.rate, config.decimals)}</strong>` +
+    `<span class="kpi-frac">${stat.closed} / ${stat.total} 已关闭</span>` +
+    `<span class="track${low ? ' is-low' : ''}"><i style="width:${percent(stat.rate).toFixed(2)}%"></i></span>` +
+    `</div>`
+  );
+}
+
+function issueStageTable(
+  config: Config,
+  view: IssueView,
+  stageIndex: number,
+): string {
+  const stat = view.result.stages[stageIndex]!;
+  const body = view.result.companies
+    .map(company => {
+      const cell = company.cells[stageIndex]!;
+      const low = config.lowRateEnabled && cell.rate !== null && cell.rate * 100 < config.lowRateThreshold;
+      return (
+        `<tr${low ? ' class="low"' : ''}>` +
+        `<th scope="row" title="${escapeHTML(company.company)}">${escapeHTML(company.company)}</th>` +
+        `<td class="rate-cell">${bar(cell, config, company.company, '关闭率')}</td>` +
+        `<td class="num">${cell.closed}</td>` +
+        `<td class="num">${cell.total}</td>` +
+        `${config.showNotDone ? `<td class="num">${cell.open}</td>` : ''}` +
+        `</tr>`
+      );
+    })
+    .join('');
+
+  const totalRow = config.showTotalRow
+    ? `<tfoot><tr class="total">` +
+      `<th scope="row">合计</th>` +
+      `<td class="rate-cell">${bar(view.result.totals[stageIndex]!, config, '合计', '关闭率')}</td>` +
+      `<td class="num">${stat.closed}</td>` +
+      `<td class="num">${stat.total}</td>` +
+      `${config.showNotDone ? `<td class="num">${stat.open}</td>` : ''}` +
+      `</tr></tfoot>`
+    : '';
+
+  return (
+    `<section class="stage" data-stage="${escapeHTML(stat.name)}">` +
+    `<header class="stage-head"><h2>${escapeHTML(stat.name)}</h2>` +
+    `<span class="stage-sub">问题 ${stat.total} 条 · 已关闭 ${stat.closed} 条</span></header>` +
+    `<div class="scroll"><table class="grid">` +
+    `<colgroup><col class="col-company" /><col /><col class="col-num" /><col class="col-num" />` +
+    `${config.showNotDone ? '<col class="col-num" />' : ''}</colgroup>` +
+    `<thead><tr>` +
+    `<th scope="col">产品公司</th>` +
+    `<th scope="col">关闭率（已关闭 / 问题数）</th>` +
+    `<th scope="col" class="num">已关闭</th>` +
+    `<th scope="col" class="num">问题数</th>` +
+    `${config.showNotDone ? '<th scope="col" class="num">未关闭</th>' : ''}` +
+    `</tr></thead>` +
+    `<tbody>${body || `<tr><td class="empty" colspan="${config.showNotDone ? 5 : 4}">暂无问题数据</td></tr>`}</tbody>` +
+    `${totalRow}</table></div>` +
+    `</section>`
+  );
+}
+
+function issueMeta(view: IssueView): string {
+  const notes: string[] = [];
+  if (view.result.noCompany) notes.push(`未关联公司 ${view.result.noCompany} 条`);
+  if (view.result.noStage) notes.push(`未填阶段 ${view.result.noStage} 条`);
+  return (
+    `问题表：${escapeHTML(view.tableName)} · ${view.result.recordCount} 条问题` +
+    (notes.length ? ` · ${escapeHTML(notes.join(' · '))}` : '')
+  );
+}
+
 export function renderCockpit(
   config: Config,
   result: PivotResult,
   fields: Field[],
   tableName: string,
   editable = true,
+  metric: Metric = 'completion',
+  issue: IssueView | null = null,
+  issueError = '',
 ): string {
+  const seg = issue
+    ? `<div class="seg" role="tablist" aria-label="统计口径">` +
+      `<button type="button" role="tab" aria-selected="${metric === 'completion'}" ` +
+      `class="${metric === 'completion' ? 'on' : ''}" data-action="metric" data-metric="completion">完成率</button>` +
+      `<button type="button" role="tab" aria-selected="${metric === 'closure'}" ` +
+      `class="${metric === 'closure' ? 'on' : ''}" data-action="metric" data-metric="closure">问题关闭率</button>` +
+      `</div>`
+    : '';
   const tools =
     `<div class="tools">` +
+    seg +
     `<button type="button" class="ghost" data-action="refresh">刷新</button>` +
     `<button type="button" class="ghost" data-action="export">导出 CSV</button>` +
     `${editable ? '<button type="button" class="ghost" data-action="edit">配置</button>' : ''}` +
     `</div>`;
+  const issueWarn = issueError
+    ? `<p class="warn">问题关闭率暂不可用：${escapeHTML(issueError)}</p>`
+    : '';
+
+  if (metric === 'closure' && issue) {
+    const empty = !issue.result.stages.length
+      ? `<section class="stage"><header class="stage-head"><h2>问题关闭率</h2></header>` +
+        `<p class="empty">问题表里没有可用的阶段数据，请检查问题表配置。</p></section>`
+      : '';
+    return (
+      `<div class="cockpit">` +
+      `<header class="cockpit-head"><div class="titles">` +
+      `<h1>${escapeHTML(config.title)}</h1>` +
+      `<p class="meta">${issueMeta(issue)}</p>` +
+      `</div>${tools}</header>` +
+      issueWarn +
+      `<section class="kpis">${issue.result.stages.map(stat => issueKpi(stat, config)).join('')}</section>` +
+      (empty ||
+        `<div class="stages">${issue.result.stages
+          .map((_, index) => issueStageTable(config, issue, index))
+          .join('')}</div>`) +
+      `<footer class="foot"><span>口径：关闭率 = 已关闭 / 问题总数；已关闭 = 关闭状态命中「${escapeHTML(
+        config.issue.closedValues.join(' / '),
+      )}」。插件直接读问题表全量数据，不跟随仪表盘外层筛选。</span>` +
+      `<span>数据更新于 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}</span></footer>` +
+      `</div>`
+    );
+  }
 
   const doneValues = [...new Set(config.stages.flatMap(stage => stage.doneValues))];
 
@@ -139,6 +261,7 @@ export function renderCockpit(
     `<h1>${escapeHTML(config.title)}</h1>` +
     `<p class="meta">${escapeHTML(tableName)} · ${result.recordCount} 条记录 · ${escapeHTML(BASIS_TEXT[config.basis])}</p>` +
     `</div>${tools}</header>` +
+    issueWarn +
     `<section class="kpis">${result.totals.map(stat => kpi(stat, config)).join('')}</section>` +
     `<div class="stages">` +
     result.stages.map((_, index) => stageTable(config, result, index, fields)).join('') +
@@ -157,6 +280,8 @@ export function renderConfigForm(
   errors: string[],
   message: string,
   busy: boolean,
+  issueFields: Field[] = [],
+  issueTableName = '',
 ): string {
   const tableOptions = tables
     .map(
@@ -165,9 +290,9 @@ export function renderConfigForm(
     )
     .join('');
 
-  const fieldOptions = (selected: string, filter?: (field: Field) => boolean) =>
+  const fieldOptions = (list: Field[], selected: string, filter?: (field: Field) => boolean) =>
     `<option value="">请选择…</option>` +
-    fields
+    list
       .filter(field => (filter ? filter(field) : true))
       .map(
         field =>
@@ -183,14 +308,41 @@ export function renderConfigForm(
         `<input type="text" data-role="stage-name" data-index="${index}" value="${escapeHTML(stage.name)}" maxlength="24" />` +
         `</label>` +
         `<label class="lbl wide">完成状态字段` +
-        `<select data-role="stage-field" data-index="${index}">${fieldOptions(stage.statusFieldId, field => !field.numeric)}</select>` +
+        `<select data-role="stage-field" data-index="${index}">${fieldOptions(fields, stage.statusFieldId, field => !field.numeric)}</select>` +
         `</label>` +
         `<label class="lbl">已完成状态值（逗号分隔）` +
         `<input type="text" data-role="stage-done" data-index="${index}" value="${escapeHTML(stage.doneValues.join(','))}" />` +
         `</label>` +
-        `</div>`,
+      `</div>`,
     )
     .join('');
+
+  const issueTables = tables
+    .map(
+      table =>
+        `<option value="${escapeHTML(table.id)}"${table.id === config.issue.tableId ? ' selected' : ''}>${escapeHTML(table.name)}</option>`,
+    )
+    .join('');
+
+  const issueSection =
+    `<label class="check"><input type="checkbox" data-role="issue-enabled"${config.issue.enabled ? ' checked' : ''} />启用问题关闭率视图（按阶段统计问题已关闭 / 问题总数）</label>` +
+    (config.issue.enabled
+      ? `<div class="grid-form">` +
+      `<label class="lbl wide">问题汇总表<select data-role="issue-table"><option value="">请选择…</option>${issueTables}</select>` +
+      `${issueTableName ? `<span class="sub">${escapeHTML(issueTableName)}</span>` : ''}</label>` +
+      `<label class="lbl wide">阶段字段<select data-role="issue-stage">${fieldOptions(issueFields, config.issue.stageFieldId, field => !field.numeric)}</select></label>` +
+      `<label class="lbl wide">产品公司字段（留空则按货号关联）<select data-role="issue-company">${fieldOptions(issueFields, config.issue.companyFieldId)}</select></label>` +
+      `<label class="lbl">关闭状态字段<select data-role="issue-closed">${fieldOptions(issueFields, config.issue.closedFieldId)}</select></label>` +
+      `<label class="lbl wide">已关闭状态值（逗号分隔）` +
+      `<input type="text" data-role="issue-closed-values" value="${escapeHTML(config.issue.closedValues.join(','))}" />` +
+      `</label>` +
+      (!config.issue.companyFieldId
+        ? `<label class="lbl">问题表货号<select data-role="issue-key">${fieldOptions(issueFields, config.issue.keyFieldId)}</select></label>` +
+          `<label class="lbl">产品表货号<select data-role="product-key">${fieldOptions(fields, config.issue.productKeyFieldId)}</select></label>`
+        : '') +
+      `</div>` +
+      `<p class="hint">问题表没有「产品公司」字段时，用两张表的货号做关联；每个问题按阶段字段归入对应阶段。</p>`
+      : '');
 
   return (
     `<div class="panel">` +
@@ -200,7 +352,7 @@ export function renderConfigForm(
     `${message ? `<p class="message">${escapeHTML(message)}</p>` : ''}` +
     `<div class="grid-form">` +
     `<label class="lbl wide">数据表<select data-role="table">${tableOptions || '<option value="">（没有可选表）</option>'}</select></label>` +
-    `<label class="lbl wide">产品公司字段<select data-role="company">${fieldOptions(config.companyFieldId, field => !field.numeric)}</select></label>` +
+    `<label class="lbl wide">产品公司字段<select data-role="company">${fieldOptions(fields, config.companyFieldId, field => !field.numeric)}</select></label>` +
     `<label class="lbl wide">标题<input type="text" data-role="title" value="${escapeHTML(config.title)}" maxlength="40" /></label>` +
     `</div>` +
     `<h2>四个阶段</h2>` +
@@ -231,6 +383,8 @@ export function renderConfigForm(
     `<label class="check"><input type="checkbox" data-role="showTotal"${config.showTotalRow ? ' checked' : ''} />显示合计行</label>` +
     `<label class="check"><input type="checkbox" data-role="lowRate"${config.lowRateEnabled ? ' checked' : ''} />启用低完成率标红</label>` +
     `</div>` +
+    `<h2>问题关闭率</h2>` +
+    issueSection +
     `<div class="actions">` +
     `<button type="button" data-action="save"${busy ? ' disabled' : ''}>${busy ? '保存中…' : '保存并预览'}</button>` +
     `<button type="button" class="ghost" data-action="cancel">取消</button>` +
@@ -238,7 +392,42 @@ export function renderConfigForm(
   );
 }
 
-export function buildCSV(config: Config, result: PivotResult): string {
+export function buildCSV(
+  config: Config,
+  result: PivotResult,
+  metric: Metric = 'completion',
+  issue: IssueView | null = null,
+): string {
+  if (metric === 'closure' && issue) {
+    const header = ['阶段', '产品公司', '已关闭', '问题数', '关闭率', '未关闭'];
+    const lines: string[] = [header.join(',')];
+    issue.result.stages.forEach((stat, index) => {
+      lines.push(
+        [
+          csvCell(stat.name),
+          '合计',
+          String(stat.closed),
+          String(stat.total),
+          formatRate(stat.rate, config.decimals),
+          String(stat.open),
+        ].join(','),
+      );
+      for (const company of issue.result.companies) {
+        const cell = company.cells[index]!;
+        lines.push(
+          [
+            csvCell(stat.name),
+            csvCell(company.company),
+            String(cell.closed),
+            String(cell.total),
+            formatRate(cell.rate, config.decimals),
+            String(cell.open),
+          ].join(','),
+        );
+      }
+    });
+    return lines.join('\r\n');
+  }
   const header = ['阶段', '产品公司', '已完成', '总数', '完成率', '未完成', '状态为空'];
   const lines: string[] = [header.join(',')];
   result.stages.forEach((_, index) => {

@@ -87,16 +87,14 @@ export async function saveConfig(config: Config): Promise<void> {
   if (!success) throw new Error('飞书未确认保存成功，请重试');
 }
 
-let stops: (() => void)[] = [];
-let watchSequence = 0;
+const stops = new Map<string, (() => void)[]>();
 
 export async function watchTable(tableId: string, refresh: () => void): Promise<void> {
-  const sequence = ++watchSequence;
-  stops.forEach(stop => stop());
-  stops = [];
   if (!tableId) return;
+  stops.get(tableId)?.forEach(stop => stop());
+  stops.set(tableId, []);
   const table = await tableById(tableId);
-  if (sequence !== watchSequence) return;
+  const bucket: (() => void)[] = [];
   for (const method of [
     'onRecordAdd',
     'onRecordDelete',
@@ -107,11 +105,12 @@ export async function watchTable(tableId: string, refresh: () => void): Promise<
   ] as const) {
     try {
       const stop = (table as unknown as Record<string, (handler: () => void) => () => void>)[method]?.(refresh);
-      if (stop) stops.push(stop);
+      if (stop) bucket.push(stop);
     } catch {
       // 单个事件订阅失败不影响手动刷新与 5 分钟定时刷新。
     }
   }
+  stops.set(tableId, bucket);
 }
 
 export function subscribe(onData: () => void, onConfig: (config: Config) => void): () => void {
@@ -127,9 +126,9 @@ export function subscribe(onData: () => void, onConfig: (config: Config) => void
     5 * 60 * 1000,
   );
   return () => {
-    ++watchSequence;
     subs.forEach(stop => stop());
-    stops.forEach(stop => stop());
+    stops.forEach(list => list.forEach(stop => stop()));
+    stops.clear();
     clearInterval(periodic);
   };
 }

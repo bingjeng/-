@@ -1,5 +1,6 @@
-import { defaultConfig, type Config, type Field, type TableMeta } from './model.ts';
+import { defaultConfig, type Config, type Field, type IssueConfig, type TableMeta } from './model.ts';
 import type { RecordItem } from './records.ts';
+import { DEMO_ISSUE_RECORDS } from './demo-issues.ts';
 
 export interface DemoData {
   config: Config;
@@ -7,6 +8,12 @@ export interface DemoData {
   fields: Field[];
   tableName: string;
   records: RecordItem[];
+  issue: {
+    config: IssueConfig;
+    fields: Field[];
+    tableName: string;
+    records: RecordItem[];
+  };
 }
 
 interface DemoCompany {
@@ -70,7 +77,41 @@ export function demoData(): DemoData {
       statusFieldId: STAGE_FIELDS[index]!.id,
       doneValues: ['已完成', '已延期完成'],
     })),
+    issue: {
+      enabled: true,
+      tableId: 'tblIssues',
+      stageFieldId: 'fldIssueStage',
+      companyFieldId: 'fldIssueCompany',
+      closedFieldId: 'fldIssueClosed',
+      closedValues: ['已闭环'],
+      keyFieldId: '',
+      productKeyFieldId: '',
+    },
   };
+
+  const issueFields: Field[] = [
+    {
+      id: 'fldIssueStage',
+      name: '评审阶段',
+      numeric: false,
+      singleSelect: true,
+      options: ['首样评审', '终样评审'],
+    },
+    {
+      id: 'fldIssueCompany',
+      name: '产品公司',
+      numeric: false,
+      singleSelect: true,
+      options: [...new Set(DEMO_ISSUE_RECORDS.map(record => String(record.fields.fldIssueCompany)).filter(Boolean))],
+    },
+    {
+      id: 'fldIssueClosed',
+      name: '问题点-状态',
+      numeric: false,
+      singleSelect: true,
+      options: ['已闭环', '未闭环'],
+    },
+  ];
 
   const records: RecordItem[] = [];
   COMPANIES.forEach((company, companyIndex) => {
@@ -94,9 +135,18 @@ export function demoData(): DemoData {
 
   return {
     config,
-    tables: [{ id: 'tblDemo', name: '内销新品规划（演示数据）' }],
+    tables: [
+      { id: 'tblDemo', name: '内销新品规划（演示数据）' },
+      { id: 'tblIssues', name: '体验问题汇总表（演示数据）' },
+    ],
     fields,
     tableName: '内销新品规划（演示数据）',
     records,
+    issue: {
+      config: config.issue,
+      fields: issueFields,
+      tableName: '体验问题汇总表（演示数据）',
+      records: DEMO_ISSUE_RECORDS,
+    },
   };
 }

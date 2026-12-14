@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { demoData } from '../src/demo.ts';
 import { defaultConfig, type Config } from '../src/model.ts';
 import { pivot } from '../src/pivot.ts';
+import { pivotIssues, type IssuePivotResult } from '../src/issue.ts';
 import { buildCSV } from '../src/render.ts';
 import type { RecordItem } from '../src/records.ts';
+import type { IssueConfig } from '../src/model.ts';
 
 const demo = demoData();
 const result = pivot(demo.records, demo.config);
@@ -51,5 +53,59 @@ assert.equal(customResult.totals[0]!.rate, 0.5);
 const injection = pivot([{ recordId: 'x', fields: { fldCompany: '=HYPERLINK("http://x")', fldDefine: '已完成' } }], custom);
 const csv = buildCSV(custom, injection);
 assert.ok(csv.includes(`'=HYPERLINK`), 'CSV 应对公式开头的文本加单引号');
+
+// 问题关闭率：按阶段动态出表、按公司分组、未关联公司/未填阶段单独计数。
+const issueConfig: IssueConfig = {
+  enabled: true,
+  tableId: 'tblIssue',
+  stageFieldId: 'st',
+  companyFieldId: 'co',
+  closedFieldId: 'cl',
+  closedValues: ['已关闭'],
+  keyFieldId: '',
+  productKeyFieldId: '',
+};
+const issues: RecordItem[] = [
+  { recordId: '1', fields: { st: '首样评审', co: '甲公司', cl: '已关闭' } },
+  { recordId: '2', fields: { st: '首样评审', co: '甲公司', cl: '处理中' } },
+  { recordId: '3', fields: { st: '终样评审', co: '甲公司', cl: '已关闭' } },
+  { recordId: '4', fields: { st: '首样评审', co: '乙公司', cl: '已关闭' } },
+  { recordId: '5', fields: { st: '', co: '乙公司', cl: '已关闭' } },
+  { recordId: '6', fields: { st: '首样评审', co: '', cl: '已关闭' } },
+];
+const issuePivot: IssuePivotResult = pivotIssues(issues, issueConfig, ['甲公司', '乙公司'], new Map());
+assert.deepEqual(issuePivot.stages.map(stage => stage.name), ['首样评审', '终样评审']);
+assert.deepEqual(issuePivot.totals.map(cell => [cell.closed, cell.total]), [[2, 3], [1, 1]]);
+assert.equal(issuePivot.noCompany, 1, '未关联公司的问题单独计数');
+assert.equal(issuePivot.noStage, 1, '未填阶段的问题单独计数');
+assert.equal(issuePivot.companies[0]!.cells[0]!.rate, 1 / 2);
+
+const issueCsv = buildCSV(custom, customResult, 'closure', {
+  tableName: '问题表',
+  result: issuePivot,
+});
+assert.ok(issueCsv.includes('关闭率'), '关闭率导出应带关闭率列');
+assert.ok(issueCsv.includes('甲公司'), '关闭率导出应包含公司行');
+
+const demoIssues = pivotIssues(
+  demo.issue.records,
+  demo.issue.config,
+  result.companies.map(company => company.company),
+  new Map(),
+);
+assert.equal(demoIssues.stages.length, 2, '演示问题表只有首样/终样两个阶段');
+assert.equal(demoIssues.noCompany, 18, '演示数据有 18 条未关联公司的问题');
+const demoPencil = demoIssues.companies.find(company => company.company === '活动铅笔产品公司');
+assert.ok(demoPencil, '演示数据应覆盖活动铅笔产品公司');
+assert.equal(
+  demoPencil!.cells.reduce((sum, cell) => sum + cell.total, 0),
+  18,
+  '问题表的「活动铅笔」应归一到「活动铅笔产品公司」并保留 18 条问题',
+);
+assert.equal(
+  demoIssues.companies.some(company => company.company === '活动铅笔'),
+  false,
+  '不应出现「活动铅笔」这种未归一的重复公司行',
+);
 
 console.log('selftest: all assertions passed');
