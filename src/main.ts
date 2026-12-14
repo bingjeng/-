@@ -615,6 +615,21 @@ function onInput(event: Event): void {
         .filter(Boolean);
       break;
     }
+    case 'issue-stage-name': {
+      const rule = state.config.issue.stages[Number(target.dataset.index)];
+      if (rule) rule.name = value;
+      break;
+    }
+    case 'issue-stage-match': {
+      const rule = state.config.issue.stages[Number(target.dataset.index)];
+      if (rule) {
+        rule.match = value
+          .split(/[,，;；]/)
+          .map(item => item.trim())
+          .filter(Boolean);
+      }
+      break;
+    }
     default:
       break;
   }

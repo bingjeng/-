@@ -1,4 +1,4 @@
-import type { IssueConfig } from './model.ts';
+import type { IssueConfig, IssueStageRule } from './model.ts';
 import { normalizeStatus, normalizeText } from './pivot.ts';
 import type { RecordItem } from './records.ts';
 
@@ -29,18 +29,16 @@ export interface IssuePivotResult {
   noStage: number;
 }
 
-const STAGE_RANKS: [RegExp, number][] = [
-  [/产品定义/, 0],
-  [/设计策划/, 1],
-  [/首板|首样|手板/, 2],
-  [/终样/, 3],
-];
-
-export function stageRank(name: string): number {
-  for (const [pattern, rank] of STAGE_RANKS) {
-    if (pattern.test(name)) return rank;
-  }
-  return 99;
+/** 把问题表的阶段取值归入配置里的固定阶段；匹配不到返回 -1。 */
+function matchStage(stage: string, rules: IssueStageRule[]): number {
+  const value = stage.trim().toLowerCase();
+  if (!value) return -1;
+  return rules.findIndex(rule =>
+    rule.match.some(token => {
+      const item = token.trim().toLowerCase();
+      return !!item && (value === item || value.includes(item));
+    }),
+  );
 }
 
 function emptyCell(): IssueCell {
@@ -119,23 +117,13 @@ export function pivotIssues(
   companyOrder: string[],
   lookup: Map<string, string>,
 ): IssuePivotResult {
-  const stageNames: string[] = [];
-  const stageSet = new Set<string>();
-  for (const record of records) {
-    const name = normalizeStatus(record.fields[config.stageFieldId]);
-    if (!name || stageSet.has(name)) continue;
-    stageSet.add(name);
-    stageNames.push(name);
-  }
-  stageNames.sort((a, b) => stageRank(a) - stageRank(b) || a.localeCompare(b, 'zh-Hans-CN'));
-
-  const indexOf = new Map(stageNames.map((name, index) => [name, index]));
-  const totals = stageNames.map(() => emptyCell());
+  const rules = config.stages;
+  const totals = rules.map(() => emptyCell());
   const buckets = new Map<string, IssueCell[]>();
   const ensure = (company: string): IssueCell[] => {
     let cells = buckets.get(company);
     if (!cells) {
-      cells = stageNames.map(() => emptyCell());
+      cells = rules.map(() => emptyCell());
       buckets.set(company, cells);
     }
     return cells;
@@ -144,12 +132,11 @@ export function pivotIssues(
   let noStage = 0;
   for (const record of records) {
     const stage = normalizeStatus(record.fields[config.stageFieldId]);
-    if (!stage) {
+    const index = stage ? matchStage(stage, rules) : -1;
+    if (index < 0) {
       noStage += 1;
       continue;
     }
-    const index = indexOf.get(stage);
-    if (index === undefined) continue;
     const company = resolveCompanyName(companyOfIssue(record, config, lookup), companyOrder);
     if (!company || company.startsWith('（')) {
       noCompany += 1;
@@ -190,7 +177,7 @@ export function pivotIssues(
 
   return {
     recordCount: records.length,
-    stages: stageNames.map((name, index) => ({ name, ...totals[index]! })),
+    stages: rules.map((rule, index) => ({ name: rule.name, ...totals[index]! })),
     companies,
     totals,
     noCompany,

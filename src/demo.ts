@@ -43,6 +43,28 @@ const STAGE_IDS = ['define', 'plan', 'first', 'final'] as const;
 const STAGE_NAMES = ['产品定义', '设计策划', '首板体验', '终样体验'] as const;
 const STATUS_OPTIONS = ['已完成', '已延期完成', '进行中', '未开始', '已延期'];
 
+/** 用户新增的「产品定义 / 设计评审」示例问题，用于演示固定四阶段。 */
+const EXTRA_ISSUE_RECORDS: RecordItem[] = [
+  {
+    recordId: 'rec-issue-def-1',
+    fields: { fldIssueStage: '产品定义', fldIssueCompany: '马卡笔产品公司', fldIssueClosed: '未闭环' },
+  },
+  {
+    recordId: 'rec-issue-def-2',
+    fields: { fldIssueStage: '产品定义', fldIssueCompany: '马卡笔产品公司', fldIssueClosed: '未闭环' },
+  },
+  {
+    recordId: 'rec-issue-plan-1',
+    fields: { fldIssueStage: '设计评审', fldIssueCompany: '马卡笔产品公司', fldIssueClosed: '未闭环' },
+  },
+  {
+    recordId: 'rec-issue-plan-2',
+    fields: { fldIssueStage: '设计评审', fldIssueCompany: '马卡笔产品公司', fldIssueClosed: '未闭环' },
+  },
+];
+
+const ISSUE_RECORDS: RecordItem[] = [...DEMO_ISSUE_RECORDS, ...EXTRA_ISSUE_RECORDS];
+
 /**
  * 本地演示数据：仅用于 `pnpm dev` 下预览样式和交互，生产构建会被
  * `import.meta.env.DEV` 分支摇树掉，不会包含在 dist 里。
@@ -78,6 +100,7 @@ export function demoData(): DemoData {
       doneValues: ['已完成', '已延期完成'],
     })),
     issue: {
+      ...defaultConfig().issue,
       enabled: true,
       tableId: 'tblIssues',
       stageFieldId: 'fldIssueStage',
@@ -95,14 +118,14 @@ export function demoData(): DemoData {
       name: '评审阶段',
       numeric: false,
       singleSelect: true,
-      options: ['首样评审', '终样评审'],
+      options: ['产品定义', '设计评审', '首样评审', '终样评审'],
     },
     {
       id: 'fldIssueCompany',
       name: '产品公司',
       numeric: false,
       singleSelect: true,
-      options: [...new Set(DEMO_ISSUE_RECORDS.map(record => String(record.fields.fldIssueCompany)).filter(Boolean))],
+      options: [...new Set(ISSUE_RECORDS.map(record => String(record.fields.fldIssueCompany)).filter(Boolean))],
     },
     {
       id: 'fldIssueClosed',
@@ -146,7 +169,7 @@ export function demoData(): DemoData {
       config: config.issue,
       fields: issueFields,
       tableName: '体验问题汇总表（演示数据）',
-      records: DEMO_ISSUE_RECORDS,
+      records: ISSUE_RECORDS,
     },
   };
 }

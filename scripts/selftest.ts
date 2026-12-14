@@ -54,7 +54,7 @@ const injection = pivot([{ recordId: 'x', fields: { fldCompany: '=HYPERLINK("htt
 const csv = buildCSV(custom, injection);
 assert.ok(csv.includes(`'=HYPERLINK`), 'CSV 应对公式开头的文本加单引号');
 
-// 问题关闭率：按阶段动态出表、按公司分组、未关联公司/未填阶段单独计数。
+// 问题关闭率：固定四阶段、别名映射、按公司分组、未关联公司/未匹配阶段单独计数。
 const issueConfig: IssueConfig = {
   enabled: true,
   tableId: 'tblIssue',
@@ -64,6 +64,12 @@ const issueConfig: IssueConfig = {
   closedValues: ['已关闭'],
   keyFieldId: '',
   productKeyFieldId: '',
+  stages: [
+    { name: '产品定义', match: ['产品定义'] },
+    { name: '收集评审', match: ['收集评审', '设计评审'] },
+    { name: '首样评审', match: ['首样评审'] },
+    { name: '终样评审', match: ['终样评审'] },
+  ],
 };
 const issues: RecordItem[] = [
   { recordId: '1', fields: { st: '首样评审', co: '甲公司', cl: '已关闭' } },
@@ -72,13 +78,25 @@ const issues: RecordItem[] = [
   { recordId: '4', fields: { st: '首样评审', co: '乙公司', cl: '已关闭' } },
   { recordId: '5', fields: { st: '', co: '乙公司', cl: '已关闭' } },
   { recordId: '6', fields: { st: '首样评审', co: '', cl: '已关闭' } },
+  { recordId: '7', fields: { st: '产品定义', co: '甲公司', cl: '已关闭' } },
+  { recordId: '8', fields: { st: '设计评审', co: '乙公司', cl: '处理中' } },
+  { recordId: '9', fields: { st: '未知阶段', co: '乙公司', cl: '已关闭' } },
 ];
 const issuePivot: IssuePivotResult = pivotIssues(issues, issueConfig, ['甲公司', '乙公司'], new Map());
-assert.deepEqual(issuePivot.stages.map(stage => stage.name), ['首样评审', '终样评审']);
-assert.deepEqual(issuePivot.totals.map(cell => [cell.closed, cell.total]), [[2, 3], [1, 1]]);
+assert.deepEqual(issuePivot.stages.map(stage => stage.name), ['产品定义', '收集评审', '首样评审', '终样评审']);
+assert.deepEqual(
+  issuePivot.totals.map(cell => [cell.closed, cell.total]),
+  [
+    [1, 1],
+    [0, 1],
+    [2, 3],
+    [1, 1],
+  ],
+  '设计评审应归入「收集评审」，未知阶段不落入任何阶段',
+);
 assert.equal(issuePivot.noCompany, 1, '未关联公司的问题单独计数');
-assert.equal(issuePivot.noStage, 1, '未填阶段的问题单独计数');
-assert.equal(issuePivot.companies[0]!.cells[0]!.rate, 1 / 2);
+assert.equal(issuePivot.noStage, 2, '未填阶段与未匹配阶段的问题单独计数');
+assert.equal(issuePivot.companies[0]!.cells[2]!.rate, 1 / 2, '甲公司首样评审 1/2');
 
 const issueCsv = buildCSV(custom, customResult, 'closure', {
   tableName: '问题表',
@@ -93,7 +111,17 @@ const demoIssues = pivotIssues(
   result.companies.map(company => company.company),
   new Map(),
 );
-assert.equal(demoIssues.stages.length, 2, '演示问题表只有首样/终样两个阶段');
+assert.equal(demoIssues.stages.length, 4, '关闭率视图固定展示四个阶段');
+assert.deepEqual(
+  demoIssues.stages.map(stage => [stage.name, stage.total]),
+  [
+    ['产品定义', 2],
+    ['收集评审', 2],
+    ['首样评审', 21],
+    ['终样评审', 33],
+  ],
+  '产品定义/设计评审示例应分别落入前两个阶段',
+);
 assert.equal(demoIssues.noCompany, 18, '演示数据有 18 条未关联公司的问题');
 const demoPencil = demoIssues.companies.find(company => company.company === '活动铅笔产品公司');
 assert.ok(demoPencil, '演示数据应覆盖活动铅笔产品公司');

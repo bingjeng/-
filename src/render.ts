@@ -131,7 +131,7 @@ function issueKpi(stat: IssueStageStat, config: Config): string {
     `<div class="kpi${low ? ' is-low' : ''}">` +
     `<span class="kpi-name">${escapeHTML(stat.name)}</span>` +
     `<strong class="kpi-rate">${formatRate(stat.rate, config.decimals)}</strong>` +
-    `<span class="kpi-frac">${stat.closed} / ${stat.total} 已关闭</span>` +
+    `<span class="kpi-frac">${stat.total ? `${stat.closed} / ${stat.total} 已关闭` : '暂无问题'}</span>` +
     `<span class="track${low ? ' is-low' : ''}"><i style="width:${percent(stat.rate).toFixed(2)}%"></i></span>` +
     `</div>`
   );
@@ -192,7 +192,7 @@ function issueStageTable(
 function issueMeta(view: IssueView): string {
   const notes: string[] = [];
   if (view.result.noCompany) notes.push(`未关联公司 ${view.result.noCompany} 条`);
-  if (view.result.noStage) notes.push(`未填阶段 ${view.result.noStage} 条`);
+  if (view.result.noStage) notes.push(`未匹配阶段 ${view.result.noStage} 条`);
   return (
     `问题表：${escapeHTML(view.tableName)} · ${view.result.recordCount} 条问题` +
     (notes.length ? ` · ${escapeHTML(notes.join(' · '))}` : '')
@@ -229,10 +229,6 @@ export function renderCockpit(
     : '';
 
   if (metric === 'closure' && issue) {
-    const empty = !issue.result.stages.length
-      ? `<section class="stage"><header class="stage-head"><h2>问题关闭率</h2></header>` +
-        `<p class="empty">问题表里没有可用的阶段数据，请检查问题表配置。</p></section>`
-      : '';
     return (
       `<div class="cockpit">` +
       `<header class="cockpit-head"><div class="titles">` +
@@ -241,10 +237,9 @@ export function renderCockpit(
       `</div>${tools}</header>` +
       issueWarn +
       `<section class="kpis">${issue.result.stages.map(stat => issueKpi(stat, config)).join('')}</section>` +
-      (empty ||
-        `<div class="stages">${issue.result.stages
-          .map((_, index) => issueStageTable(config, issue, index))
-          .join('')}</div>`) +
+      `<div class="stages">${issue.result.stages
+        .map((_, index) => issueStageTable(config, issue, index))
+        .join('')}</div>` +
       `<footer class="foot"><span>口径：关闭率 = 已关闭 / 问题总数；已关闭 = 关闭状态命中「${escapeHTML(
         config.issue.closedValues.join(' / '),
       )}」。插件直接读问题表全量数据，不跟随仪表盘外层筛选。</span>` +
@@ -324,6 +319,20 @@ export function renderConfigForm(
     )
     .join('');
 
+  const issueStageRows = config.issue.stages
+    .map(
+      (rule, index) =>
+        `<div class="stage-row">` +
+        `<label class="lbl">阶段 ${index + 1}` +
+        `<input type="text" data-role="issue-stage-name" data-index="${index}" value="${escapeHTML(rule.name)}" maxlength="24" />` +
+        `</label>` +
+        `<label class="lbl wide">问题表阶段取值（逗号分隔）` +
+        `<input type="text" data-role="issue-stage-match" data-index="${index}" value="${escapeHTML(rule.match.join(','))}" />` +
+        `</label>` +
+        `</div>`,
+    )
+    .join('');
+
   const issueSection =
     `<label class="check"><input type="checkbox" data-role="issue-enabled"${config.issue.enabled ? ' checked' : ''} />启用问题关闭率视图（按阶段统计问题已关闭 / 问题总数）</label>` +
     (config.issue.enabled
@@ -341,7 +350,9 @@ export function renderConfigForm(
           `<label class="lbl">产品表货号<select data-role="product-key">${fieldOptions(fields, config.issue.productKeyFieldId)}</select></label>`
         : '') +
       `</div>` +
-      `<p class="hint">问题表没有「产品公司」字段时，用两张表的货号做关联；每个问题按阶段字段归入对应阶段。</p>`
+      `<h3>阶段映射（固定四个阶段）</h3>` +
+      issueStageRows +
+      `<p class="hint">左边是展示名，右边填问题表「评审阶段」里对应的取值（可多个别名，逗号分隔）。没有匹配到的问题会提示在标题下方。</p>`
       : '');
 
   return (

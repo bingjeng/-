@@ -42,6 +42,15 @@ export interface IssueConfig {
   keyFieldId: string;
   /** 关联时产品表（主表）的货号字段。 */
   productKeyFieldId: string;
+  /** 关闭率视图固定展示的阶段；每个阶段可映射多个问题表阶段取值。 */
+  stages: IssueStageRule[];
+}
+
+export interface IssueStageRule {
+  /** 展示名，可在配置面板里改。 */
+  name: string;
+  /** 问题表「评审阶段」里映射到该阶段的取值，可多个别名。 */
+  match: string[];
 }
 
 export type Basis = 'all' | 'statusOnly';
@@ -76,6 +85,13 @@ export const STAGE_NAMES: Record<StageId, string> = {
 export const DEFAULT_DONE_VALUES = ['已完成', '已延期完成'];
 
 export const DEFAULT_CLOSED_VALUES = ['已闭环', '已关闭'];
+
+export const DEFAULT_ISSUE_STAGES: IssueStageRule[] = [
+  { name: '产品定义', match: ['产品定义'] },
+  { name: '收集评审', match: ['收集评审', '设计评审'] },
+  { name: '首样评审', match: ['首样评审', '首板体验', '手板'] },
+  { name: '终样评审', match: ['终样评审'] },
+];
 
 export const BASIS_TEXT: Record<Basis, string> = {
   all: '全部项目为分母，状态为空按未完成计',
@@ -119,6 +135,7 @@ export function defaultConfig(): Config {
       closedValues: [...DEFAULT_CLOSED_VALUES],
       keyFieldId: '',
       productKeyFieldId: '',
+      stages: DEFAULT_ISSUE_STAGES.map(rule => ({ name: rule.name, match: [...rule.match] })),
     },
   };
 }
@@ -186,7 +203,23 @@ export function hydrateConfig(raw: unknown): Config {
     keyFieldId: typeof rawIssue.keyFieldId === 'string' ? rawIssue.keyFieldId : '',
     productKeyFieldId:
       typeof rawIssue.productKeyFieldId === 'string' ? rawIssue.productKeyFieldId : '',
+    stages: base.issue.stages.map(rule => ({ ...rule, match: [...rule.match] })),
   };
+  const rawIssueStages = Array.isArray(rawIssue.stages) ? rawIssue.stages : [];
+  if (rawIssueStages.length) {
+    const parsed = rawIssueStages
+      .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
+      .slice(0, 8)
+      .map((item, index) => {
+        const fallback =
+          base.issue.stages[index] ?? base.issue.stages[base.issue.stages.length - 1]!;
+        return {
+          name: text(item.name, fallback.name).slice(0, 24),
+          match: stringList(item.match, fallback.match),
+        };
+      });
+    if (parsed.length) issue.stages = parsed;
+  }
 
   return {
     schemaVersion: 1,
@@ -241,6 +274,14 @@ export function validateConfig(config: Config, fields?: Field[]): string[] {
     if (!issue.closedValues.length) errors.push('请填写问题「已关闭」状态值');
     if (!issue.companyFieldId && (!issue.keyFieldId || !issue.productKeyFieldId)) {
       errors.push('请选择问题表的公司字段，或选择货号关联字段');
+    }
+    if (!issue.stages.length) errors.push('请配置问题关闭率的阶段');
+    const stageNames = new Set<string>();
+    for (const rule of issue.stages) {
+      if (!rule.name) errors.push('问题关闭率的阶段名不能为空');
+      if (!rule.match.length) errors.push(`请为「${rule.name || '未命名阶段'}」填写问题表的阶段取值`);
+      if (stageNames.has(rule.name)) errors.push(`问题关闭率的阶段「${rule.name}」重复`);
+      stageNames.add(rule.name);
     }
   }
   return [...new Set(errors)];
@@ -318,7 +359,11 @@ export function pickKeyField(fields: Field[]): string {
 
 /** 选中问题表后，只补空缺地推导问题表字段。 */
 export function autoFillIssue(issue: IssueConfig, fields: Field[]): IssueConfig {
-  const next: IssueConfig = { ...issue, closedValues: [...issue.closedValues] };
+  const next: IssueConfig = {
+    ...issue,
+    closedValues: [...issue.closedValues],
+    stages: issue.stages.map(rule => ({ ...rule, match: [...rule.match] })),
+  };
   if (!next.stageFieldId) next.stageFieldId = pickIssueStageField(fields);
   if (!next.companyFieldId) next.companyFieldId = pickIssueCompanyField(fields);
   if (!next.closedFieldId) next.closedFieldId = pickIssueClosedField(fields);
@@ -334,7 +379,11 @@ export function autoFill(config: Config, fields: Field[]): Config {
   const next: Config = {
     ...config,
     stages: config.stages.map(stage => ({ ...stage, doneValues: [...stage.doneValues] })),
-    issue: { ...config.issue, closedValues: [...config.issue.closedValues] },
+    issue: {
+      ...config.issue,
+      closedValues: [...config.issue.closedValues],
+      stages: config.issue.stages.map(rule => ({ ...rule, match: [...rule.match] })),
+    },
   };
   if (!next.companyFieldId) next.companyFieldId = pickCompanyField(fields);
   if (!next.issue.productKeyFieldId) next.issue.productKeyFieldId = pickKeyField(fields);
